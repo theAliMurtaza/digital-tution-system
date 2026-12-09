@@ -1,0 +1,72 @@
+name: tutorconnect-pk
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: tutorconnect
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-development-only}
+      POSTGRES_DB: tutorconnect
+    ports: ["127.0.0.1:55432:5432"]
+    volumes: ["postgres_data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tutorconnect"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    ports: ["127.0.0.1:56379:6379"]
+    command: redis-server --appendonly yes
+    volumes: ["redis_data:/data"]
+  api:
+    build: ./backend
+    environment: &api_environment
+      ENVIRONMENT: development
+      DATABASE_URL: postgresql+psycopg://tutorconnect:${POSTGRES_PASSWORD:-local-development-only}@db:5432/tutorconnect
+      REDIS_URL: redis://redis:6379/0
+      FRONTEND_URL: http://localhost:3000
+      SEED_DEMO: ${SEED_DEMO:-true}
+      STORAGE_DIR: /data/uploads
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      CLAMAV_HOST: ${CLAMAV_HOST:-}
+    command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    ports: ["127.0.0.1:8000:8000"]
+    volumes: ["private_uploads:/data/uploads"]
+    depends_on:
+      db: {condition: service_healthy}
+      redis: {condition: service_started}
+  worker:
+    build: ./backend
+    environment: *api_environment
+    command: celery -A app.worker.celery worker --loglevel=info --concurrency=2
+    volumes: ["private_uploads:/data/uploads"]
+    depends_on: [api, redis]
+  beat:
+    build: ./backend
+    environment: *api_environment
+    command: celery -A app.worker.celery beat --loglevel=info --schedule=/tmp/celerybeat-schedule
+    depends_on: [api, redis]
+  web:
+    build:
+      context: ./frontend
+      args:
+        API_INTERNAL_URL: http://api:8000
+    environment:
+      API_INTERNAL_URL: http://api:8000
+      HOSTNAME: 0.0.0.0
+      PORT: 3000
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on: [api]
+  clamav:
+    profiles: ["scanning"]
+    image: clamav/clamav:stable
+    volumes: ["clamav_data:/var/lib/clamav"]
+volumes:
+  postgres_data:
+  redis_data:
+  private_uploads:
+  clamav_data:
